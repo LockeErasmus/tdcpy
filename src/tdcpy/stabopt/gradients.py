@@ -32,7 +32,7 @@ from .utils import diff_dependency_mask
 logger = logging.getLogger("__name__")
 
 
-def func_sa(x: npt.NDArray, E: npt.NDArray, P: npt.NDArray, hP: npt.NDArray, hK: npt.NDArray, Kmask: npt.NDArray, B: npt.NDArray, C: npt.NDArray) -> tuple[float, npt.NDArray]:
+def func_sa(x: npt.NDArray, E: npt.NDArray, P: npt.NDArray, hP: npt.NDArray, hK: npt.NDArray, Kmask: npt.NDArray, B: npt.NDArray, C: npt.NDArray, r: float=0.0) -> tuple[float, npt.NDArray]:
     """ function for spectral abscissa and its gradient with respect to
     controller parameters
 
@@ -56,6 +56,11 @@ def func_sa(x: npt.NDArray, E: npt.NDArray, P: npt.NDArray, hP: npt.NDArray, hK:
             with respect to closed loop, see (1)
         C(array): right 2d matrix defining the position of controller matrices
             with respect to closed loop, see (1)
+        r(float): half-plane Re(s) >= r in which the rightmost root is looked
+            for, default 0.0. Choose it to the left of the expected spectral
+            abscissa, e.g. r=-3 for a constraint abscissa <= -2.5. If the
+            abscissa is far to the left of r, the rightmost root might be
+            missed
     
     Returns:
         tuple containing:
@@ -78,7 +83,7 @@ def func_sa(x: npt.NDArray, E: npt.NDArray, P: npt.NDArray, hP: npt.NDArray, hK:
     )
     hA = np.r_[hP, hK] # 1d array containing all closed loop delays
     A, hA = compress_matrices_delays(A, hA) # duplicates and unsorted hA
-    rmr, rmr_info = rightmost_root(E, A, hA, r=0)
+    rmr, rmr_info = rightmost_root(E, A, hA, r=r)
 
     conj_u_T = np.conj(rmr_info.u[np.newaxis,:]) # u* with shape=(1,n)
     v = rmr_info.v[:,np.newaxis] # v with shape=(n,1)

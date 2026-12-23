@@ -168,12 +168,12 @@ def roots_ddae(E: npt.NDArray, A: npt.NDArray, hA: npt.NDArray, r: float | list,
                           "`[-5, 10.5, 0, 100]`."))
 
     n = E.shape[0]
-    if hA[0] > 0:
-        hA = np.r_[0, hA] # prepend 0.0 delay
-        A = np.concatenate([np.zeros(shape=(n,n,1), dtype=E.dtype), A], axis=2)
-
-    D, hD = ddae_to_diff(E, A, hA) # use non-compressed form for DIFF
     A, hA = compress_matrices_delays(A, hA)
+    if hA.size == 0 or hA[0] > 0:
+        # everything below assumes hA[0] == 0. This has to come after the
+        # compression, which also drops a zero matrix at delay 0
+        hA = np.r_[0., hA] # prepend 0.0 delay
+        A = np.concatenate([np.zeros(shape=(n,n,1), dtype=A.dtype), A], axis=2)
 
     # CASE 1: ODE or DAE (no delays)
     if hA.shape[0] == 1:
@@ -397,6 +397,36 @@ def roots_ddae(E: npt.NDArray, A: npt.NDArray, hA: npt.NDArray, r: float | list,
 
     return roots, roots_info
 
+def _rightmost_corrected_root(candidates: npt.NDArray, E: npt.NDArray, A: npt.NDArray,
+                              hA: npt.NDArray, residual_max: float) -> complex | None:
+    """ Rightmost characteristic root reached from the candidates
+
+    Applies Newton corrections to `candidates` from the largest real part on
+    and keeps the rightmost corrected value which is a root, i.e. for which
+    ||M(s) v|| <= residual_max. Stops once the remaining candidates lie to the
+    left of it. Returns None if no candidate leads to a root.
+
+    Notes
+    -----
+    1. candidates are corrected before they are checked. Otherwise a rightmost
+       root which the discretization approximates only roughly is rejected and
+       a more accurate root further to the left is returned instead
+    2. the first root reached is not necessarily the rightmost one: a spurious
+       candidate can converge to a root far to the left
+    """
+    if hA[0] != 0: # newton_correction assumes hA[0] == 0
+        hA = np.r_[0., hA]
+        A = np.concatenate([np.zeros_like(A[:,:,:1]), A], axis=2)
+
+    best = None
+    for candidate in np.sort_complex(candidates)[::-1]:
+        if best is not None and np.real(candidate) <= np.real(best):
+            break
+        roots, residuals, _, _ = newton_correction(np.array([candidate]), E, A, hA)
+        if residuals[0] <= residual_max and (best is None or np.real(roots[0]) > np.real(best)):
+            best = roots[0]
+    return best
+
 def rightmost_root(E: npt.NDArray, A: npt.NDArray, hA: npt.NDArray, r: float=0.0,  **kwargs) -> tuple[complex, RightmostRootInfo]:
     """ Find the rightmost root (RMR) of DDAE represented via E, A, hA
 
@@ -469,23 +499,10 @@ def rightmost_root(E: npt.NDArray, A: npt.NDArray, hA: npt.NDArray, r: float=0.0
         # try to use eigenvalues of discretized DDAE
         u = np.sort_complex(cr_info.discretization_eigenvalues) # in ascending order
 
-        # check whether the approximations obtained using spectraldiscretisation
-        # make the characteristic matrix sufficiently close to being singular.
-        for root in u[::-1]: # iterate from root with largest Re(root)
-            # evaluate characteristic matrix
-            M = root*E + np.sum(A * np.exp(-hA*root), axis=2)
+        # take the rightmost root they lead to after Newton corrections
+        root_star = _rightmost_corrected_root(u, E, A, hA, residual_max)
+        root_star_found = root_star is not None
 
-            # perform SVD and check what is the smallest eigen value
-            U, s, Vh = linalg.svd(M, compute_uv=True) # sorted in non-increasing order
-            v0 = np.conj(Vh[-1]) # eigen vector associated to smallest eigenvalue
-            residual = linalg.norm(M @ v0[:, np.newaxis], ord=None, axis=None) # 2-norm of np.ravel(.) is returned
-            
-            # if residual ||M(s) @ v0|| sufficiently close to 0 -> RMR found
-            if residual <= residual_max:
-                root_star = s[-1]
-                root_star_found = True
-                break
-    
         if root_star is None: # no root to the right of r found
             u_smaller_r = u[np.real(u) < r]
             if u_smaller_r.size == 0: # worst case scenario, rutrn fallback value
@@ -502,28 +519,14 @@ def rightmost_root(E: npt.NDArray, A: npt.NDArray, hA: npt.NDArray, r: float=0.0
         imax = np.argmax(np.real(cr))
         root_star1 = cr[imax]
 
-        # check the roots possibly right of root_star1
-        u = np.vectorize(upper_bound)(np.real(cr_discretization), 0.05, 1.e-3)
-        u = np.sort_complex(u)
+        # check the eigenvalues significantly to the right of root_star1
+        threshold = upper_bound(np.real(root_star1), 0.05, 1.e-3)
+        candidates = cr_discretization[np.real(cr_discretization) > threshold]
+        root_star = _rightmost_corrected_root(candidates, E, A, hA, residual_max)
 
-        # check whether the approximations obtained using spectraldiscretisation
-        # make the characteristic matrix sufficiently close to being singular.
-        for root in u[::-1]: # iterate from root with largest Re(root)
-            # evaluate characteristic matrix
-            M = root*E + np.sum(A * np.exp(-hA*root), axis=2)
-
-            # perform SVD and check what is the smallest eigen value
-            U, s, Vh = linalg.svd(M, compute_uv=True) # sorted in non-increasing order
-            v0 = np.conj(Vh[-1]) # eigen vector associated to smallest eigenvalue
-            residual = linalg.norm(M @ v0[:, np.newaxis], ord=None, axis=None) # 2-norm of np.ravel(.) is returned
-
-            # if residual ||M(s) @ v0|| sufficiently close to 0 -> RMR found
-            if residual <= residual_max:
-                root_star = s[-1]
-                root_star_found = True
-                break
-        
-        if root_star is None: # default to rightmost
+        if root_star is not None and np.real(root_star) > np.real(root_star1):
+            root_star_found = True
+        else: # default to the rightmost of the found roots
             root_star = root_star1
 
     # CASE 3: newton corrections for rightmost root converged inside `roots_ddae(.)`

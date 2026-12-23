@@ -46,6 +46,7 @@ def design_bfgs(E: npt.NDArray, P:npt.NDArray, hP:npt.NDArray, K0, hK, B, C, **k
         output matrix of closed-loop system
     kwargs : dict
         options:    options for the optimization solver
+        r:          half-plane Re(s) >= r searched for the rightmost root, see `func_sa`, default 0.0
 
     Returns
     -------
@@ -84,7 +85,7 @@ def design_bfgs(E: npt.NDArray, P:npt.NDArray, hP:npt.NDArray, K0, hK, B, C, **k
     sol = optimize.minimize(
         func_sa,
         K0.reshape(-1),
-        args=(E, P, hP, hK, Kmask, B, C),
+        args=(E, P, hP, hK, Kmask, B, C, kwargs.get("r", 0.0)),
         jac=True,
         method=kwargs.get("method", "L-BFGS-B"),
         options=kwargs.get("options", {}),
@@ -177,6 +178,7 @@ def minimize_spectral_abscissa(ddae: DDAE, order: int, **kwargs):
         basis :             controller structure
         mask (array):       gradient mask
         options:            stabilization options
+        r (float):          half-plane Re(s) >= r searched for the rightmost root, see `func_sa`, default 0.0
 
     Returns
     -------
@@ -234,6 +236,7 @@ def minimize_spectral_abscissa(ddae: DDAE, order: int, **kwargs):
     Kmask = kwargs.get("mask", np.full_like(K0, fill_value=True, dtype=bool))               # get mask for controller parameters, default is all True
     assert Kmask.shape == K0.shape, "Mask shape must match K0 shape!"                       
 
+    r_sa = kwargs.get("r", 0.0)                                                                 # half-plane Re(s) >= r_sa for the rightmost root
     callback = kwargs.get("callback", None)                                                     # callback function for optimization, default is None
     type = kwargs.get("type", "barrier")                                                              # optimization type, default is barrier
     method = kwargs.get("method", "L-BFGS-B")                                                     # optimization method, default is L-BFGS-B
@@ -302,7 +305,7 @@ def minimize_spectral_abscissa(ddae: DDAE, order: int, **kwargs):
         
         ################################# Optimization #####################################
 
-        sol = design_bfgs(E, P, hP, K0, hK, B, C, method=method, options={"disp": True}, callback=None)
+        sol = design_bfgs(E, P, hP, K0, hK, B, C, method=method, options={"disp": True}, callback=None, r=r_sa)
         return sol
 
     else:
@@ -342,7 +345,7 @@ def minimize_spectral_abscissa(ddae: DDAE, order: int, **kwargs):
                 print(f"cd={cd} and independent of controller parameters. System cannot be stabilized!")
                 pass
             else:       # delay-difference equation is stable, optimization conducted on spectral abscissa only 
-                sol = design_bfgs(E, P, hP, K0, hK, B, C, options={"disp": True, "eps":0.1})
+                sol = design_bfgs(E, P, hP, K0, hK, B, C, options={"disp": True, "eps":0.1}, r=r_sa)
                 return sol
 
         else: # diff is dependent on controller parameters
@@ -375,7 +378,7 @@ def minimize_spectral_abscissa(ddae: DDAE, order: int, **kwargs):
                 w1 = options.get("w1", 0.001)
 
                 gamma0_args = (E, P, hP, Kmask, hK, B, C)
-                sa_args = (E, P, hP, hK, Kmask, B, C)
+                sa_args = (E, P, hP, hK, Kmask, B, C, r_sa)
 
                 # log_points = np.logspace(-3,-6,4)   # different values of w2 to try, default is [0.001, 0.0001, 0.00001, 0.000001, 0.0000001, 0.00000001]
                 log_points = 6.5e-3 * (0.3 ** np.arange(10))   # 6.5e-3, 1.95e-3, 5.85e-4, ...
@@ -436,7 +439,7 @@ def minimize_spectral_abscissa(ddae: DDAE, order: int, **kwargs):
             elif type == "CD":
 
                 cd_args = (E, P, hP, Kmask, hK, B, C, uE, vE)
-                sa_args = (E, P, hP, hK, Kmask, B, C)
+                sa_args = (E, P, hP, hK, Kmask, B, C, r_sa)
 
                 def obj_fn(x, cd_args, options):
 
